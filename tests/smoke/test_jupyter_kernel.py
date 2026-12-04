@@ -6,6 +6,8 @@ local ZeroMQ channels, checks the execute reply and result, and always cleans
 up the kernel. No external network or filesystem access is used.
 """
 
+import time
+
 from jupyter_client import KernelManager
 
 
@@ -19,8 +21,17 @@ def main() -> None:
         client.wait_for_ready(timeout=30)
 
         msg_id = client.execute("6 * 7", store_history=False)
-        reply = client.get_shell_msg(timeout=30)
-        assert reply["parent_header"]["msg_id"] == msg_id, "execute_reply belongs to another request"
+        # Startup traffic can leave an unrelated shell reply ahead of ours.
+        # Match execute_reply by request id instead of assuming queue order.
+        # The deadline covers the whole filtered wait, not each individual read.
+        deadline = time.monotonic() + 30
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("timed out waiting for matching execute_reply")
+            reply = client.get_shell_msg(timeout=remaining)
+            if reply["parent_header"].get("msg_id") == msg_id:
+                break
         assert reply["content"]["status"] == "ok", f"execute_reply failed: {reply['content']}"
 
         result_seen = False
@@ -40,10 +51,15 @@ def main() -> None:
         assert result_seen, "kernel became idle without an execute_result"
         print("jupyter kernel: OK (python3 execute_reply + execute_result)")
     finally:
-        if client is not None:
-            client.stop_channels()
-        if manager.is_alive():
-            manager.shutdown_kernel(now=False)
+        # Terminate the kernel before closing its channels, otherwise it can
+        # fail while sending the final reply over an already closed socket.
+        # Channels must still be stopped even if kernel shutdown itself fails.
+        try:
+            if manager.is_alive():
+                manager.shutdown_kernel(now=False)
+        finally:
+            if client is not None:
+                client.stop_channels()
 
 
 if __name__ == "__main__":
