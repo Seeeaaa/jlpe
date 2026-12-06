@@ -73,7 +73,7 @@ jupyterlab = [
     "jupyter-resource-usage==1.3.1",
     "ipywidgets==8.1.9",
     "nb-clean==6.0.0",
-    "jupyter-ruff==0.3.1",
+    "jupyter-ruff==0.3.2",
     "tqdm==4.70.1",
     "pytest==9.2.0",
 ]
