@@ -266,6 +266,7 @@ jobs:
 
       - name: Create pull request (${{ matrix.component }})
         if: steps.compare.outputs.up_to_date == 'false' && github.event_name != 'pull_request'
+        id: cpr
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           token: ${{ secrets.PAT_FOR_BOTS }}
@@ -278,6 +279,67 @@ jobs:
           branch: bump-${{ matrix.component }}-version
           labels: dependencies,docker
           delete-branch: true
+
+      - name: Record nightly decision (${{ matrix.component }})
+        if: always()
+        continue-on-error: true
+        env:
+          COMPONENT: ${{ matrix.component }}
+          JOB_STATUS: ${{ job.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          UP_TO_DATE: ${{ steps.compare.outputs.up_to_date }}
+          CURRENT_VERSION: ${{ steps.current.outputs.version }}
+          LATEST_VERSION: ${{ steps.latest.outputs.version }}
+          PR_OPERATION: ${{ steps.cpr.outputs.pull-request-operation }}
+          PR_URL: ${{ steps.cpr.outputs.pull-request-url }}
+          DECISION_DIR: ${{ runner.temp }}/nightly-decisions
+        run: |
+          status=error
+          detail="job ${JOB_STATUS} before a decision; see the job log"
+          pr_url=""
+          if [ "$PR_OPERATION" = "created" ] || [ "$PR_OPERATION" = "updated" ]; then
+            status="pr-${PR_OPERATION}"
+            detail="CPR ${PR_OPERATION}: ${CURRENT_VERSION} -> ${LATEST_VERSION}; branch bump-${COMPONENT}-version"
+            pr_url="$PR_URL"
+            if [ "$JOB_STATUS" != "success" ]; then
+              detail="${detail}; subsequent job step ended ${JOB_STATUS}"
+            fi
+          elif [ "$PR_OPERATION" = "none" ]; then
+            status=pr-unchanged
+            detail="create-pull-request reported no change; branch bump-${COMPONENT}-version is unchanged"
+            if [ "$JOB_STATUS" != "success" ]; then
+              status=error
+              detail="${detail}; subsequent job step ended ${JOB_STATUS}"
+            fi
+            if [ -n "$PR_URL" ]; then
+              detail="${detail}; ${PR_URL}"
+            fi
+          elif [ "$JOB_STATUS" = "success" ]; then
+            if [ "$UP_TO_DATE" = "true" ]; then
+              status=up-to-date
+              detail="${CURRENT_VERSION} matches upstream; pinned digest is current"
+            elif [ "$UP_TO_DATE" = "false" ] && [ "$EVENT_NAME" = "pull_request" ]; then
+              status=test-only
+              detail="${LATEST_VERSION} is available; PR creation is disabled for pull_request"
+            elif [ "$UP_TO_DATE" = "false" ]; then
+              status=unknown
+              detail="${CURRENT_VERSION} -> ${LATEST_VERSION}; CPR operation unavailable, see the job log"
+            else
+              detail="comparison did not produce a decision; see the job log"
+            fi
+          fi
+          python3 .github/scripts/nightly_decision.py record \
+            --component "$COMPONENT" --status "$status" --detail "$detail" \
+            --pr-url "$pr_url" --output "$DECISION_DIR/${COMPONENT}.json"
+
+      - name: Upload nightly decision (${{ matrix.component }})
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-decision-${{ matrix.component }}
+          path: ${{ runner.temp }}/nightly-decisions/${{ matrix.component }}.json
+          if-no-files-found: warn
 
   # Transitive dependency refresh: uv lock --upgrade against main's pins,
   # PR when the lock actually moved. Runs before probes so both jobs work
@@ -341,6 +403,7 @@ jobs:
 
       - name: Create pull request
         if: steps.diff.outputs.changed == 'true'
+        id: cpr
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           token: ${{ secrets.PAT_FOR_BOTS }}
@@ -351,6 +414,60 @@ jobs:
           branch: upgrade-intermediate-deps
           labels: dependencies
           delete-branch: true
+
+      - name: Record nightly decision (intermediate)
+        if: always()
+        continue-on-error: true
+        env:
+          JOB_STATUS: ${{ job.status }}
+          CHANGED: ${{ steps.diff.outputs.changed }}
+          PR_OPERATION: ${{ steps.cpr.outputs.pull-request-operation }}
+          PR_URL: ${{ steps.cpr.outputs.pull-request-url }}
+          DECISION_DIR: ${{ runner.temp }}/nightly-decisions
+        run: |
+          status=error
+          detail="job ${JOB_STATUS} before a decision; see the job log"
+          pr_url=""
+          if [ "$PR_OPERATION" = "created" ] || [ "$PR_OPERATION" = "updated" ]; then
+            status="pr-${PR_OPERATION}"
+            detail="CPR ${PR_OPERATION}: transitive lock updates; branch upgrade-intermediate-deps"
+            pr_url="$PR_URL"
+            if [ "$JOB_STATUS" != "success" ]; then
+              detail="${detail}; subsequent job step ended ${JOB_STATUS}"
+            fi
+          elif [ "$PR_OPERATION" = "none" ]; then
+            status=pr-unchanged
+            detail="create-pull-request reported no change; branch upgrade-intermediate-deps is unchanged"
+            if [ "$JOB_STATUS" != "success" ]; then
+              status=error
+              detail="${detail}; subsequent job step ended ${JOB_STATUS}"
+            fi
+            if [ -n "$PR_URL" ]; then
+              detail="${detail}; ${PR_URL}"
+            fi
+          elif [ "$JOB_STATUS" = "success" ]; then
+            if [ "$CHANGED" = "false" ]; then
+              status=up-to-date
+              detail="uv lock --upgrade produced no changes"
+            elif [ "$CHANGED" = "true" ]; then
+              status=unknown
+              detail="lock changed but CPR operation is unavailable; see the job log"
+            else
+              detail="lock comparison did not produce a decision; see the job log"
+            fi
+          fi
+          python3 .github/scripts/nightly_decision.py record \
+            --component intermediate --status "$status" --detail "$detail" \
+            --pr-url "$pr_url" --output "$DECISION_DIR/intermediate.json"
+
+      - name: Upload nightly decision (intermediate)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-decision-intermediate
+          path: ${{ runner.temp }}/nightly-decisions/intermediate.json
+          if-no-files-found: warn
 
   # Compatibility probes for previously excluded packages. Probe logic is
   # unchanged from check-dependency-probes.yml (guard fixed in #79); only
@@ -796,6 +913,7 @@ jobs:
 
       - name: Create pull request
         if: steps.add.outcome == 'success' && steps.smoke.outcome == 'success' && steps.ceiling.outputs.ceiling != 'true' && steps.ceiling.outputs.lookup_failed != 'true'
+        id: cpr
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           token: ${{ secrets.PAT_FOR_BOTS }}
@@ -856,6 +974,77 @@ jobs:
               echo "index: $index"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record nightly decision (${{ matrix.name }})
+        if: always()
+        continue-on-error: true
+        env:
+          CAND_NAME: ${{ matrix.name }}
+          JOB_STATUS: ${{ job.status }}
+          ALREADY_ENABLED: ${{ steps.guard.outputs.skip }}
+          ADD_OUTCOME: ${{ steps.add.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          LOOKUP_FAILED: ${{ steps.ceiling.outputs.lookup_failed }}
+          CEILING: ${{ steps.ceiling.outputs.ceiling }}
+          RESOLVED: ${{ steps.ceiling.outputs.resolved }}
+          LATEST_VERSION: ${{ steps.ceiling.outputs.latest_version }}
+          PR_OPERATION: ${{ steps.cpr.outputs.pull-request-operation }}
+          PR_URL: ${{ steps.cpr.outputs.pull-request-url }}
+          DECISION_DIR: ${{ runner.temp }}/nightly-decisions
+        run: |
+          status=error
+          detail="job ${JOB_STATUS} before a decision; see the job log"
+          pr_url=""
+          if [ "$PR_OPERATION" = "created" ] || [ "$PR_OPERATION" = "updated" ]; then
+            status="pr-${PR_OPERATION}"
+            detail="CPR ${PR_OPERATION}: ${CAND_NAME} resolved and tested at upstream latest; branch enable-dep-${CAND_NAME}"
+            pr_url="$PR_URL"
+            if [ "$JOB_STATUS" != "success" ]; then
+              detail="${detail}; subsequent job step ended ${JOB_STATUS}"
+            fi
+          elif [ "$PR_OPERATION" = "none" ]; then
+            status=pr-unchanged
+            detail="create-pull-request reported no change; branch enable-dep-${CAND_NAME} is unchanged"
+            if [ "$JOB_STATUS" != "success" ]; then
+              status=error
+              detail="${detail}; subsequent job step ended ${JOB_STATUS}"
+            fi
+            if [ -n "$PR_URL" ]; then
+              detail="${detail}; ${PR_URL}"
+            fi
+          elif [ "$JOB_STATUS" = "success" ]; then
+            if [ "$ALREADY_ENABLED" = "true" ]; then
+              status=already-enabled
+              detail="already present in pyproject.toml; remove the stale candidate entry"
+            elif [ "$ADD_OUTCOME" != "success" ]; then
+              status=queued
+              detail="resolution failed; candidate remains incompatible"
+            elif [ "$SMOKE_OUTCOME" != "success" ]; then
+              status=queued
+              detail="resolution succeeded but the smoke test failed"
+            elif [ "$LOOKUP_FAILED" = "true" ]; then
+              status=queued
+              detail="upstream latest lookup failed; availability is unknown"
+            elif [ "$CEILING" = "true" ]; then
+              status=queued
+              detail="resolved ${RESOLVED} below latest ${LATEST_VERSION}; requirements conflict"
+            else
+              status=unknown
+              detail="${CAND_NAME} passed but CPR operation is unavailable; see the job log"
+            fi
+          fi
+          python3 .github/scripts/nightly_decision.py record \
+            --component "probe:${CAND_NAME}" --status "$status" --detail "$detail" \
+            --pr-url "$pr_url" --output "$DECISION_DIR/probe-${CAND_NAME}.json"
+
+      - name: Upload nightly decision (${{ matrix.name }})
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-decision-probe-${{ matrix.name }}
+          path: ${{ runner.temp }}/nightly-decisions/probe-${{ matrix.name }}.json
+          if-no-files-found: warn
 
   # Python minor-version crossing (e.g. 3.13 -> 3.14). bump-base keeps the
   # pinned MINOR fresh (3.13.15 -> 3.13.16 patch bumps, digest refreshes) but
@@ -1072,6 +1261,7 @@ jobs:
 
       - name: Open crossing pull request
         if: steps.ladder.outputs.up_to_date == 'false' && github.event_name != 'pull_request' && steps.walk.outputs.chosen != ''
+        id: cpr
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           token: ${{ secrets.PAT_FOR_BOTS }}
@@ -1119,3 +1309,104 @@ jobs:
               done
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record nightly decision (python-minor)
+        if: always()
+        continue-on-error: true
+        env:
+          JOB_STATUS: ${{ job.status }}
+          UP_TO_DATE: ${{ steps.ladder.outputs.up_to_date }}
+          CHOSEN: ${{ steps.walk.outputs.chosen }}
+          CHOSEN_TAG: ${{ steps.walk.outputs.chosen_tag }}
+          PR_OPERATION: ${{ steps.cpr.outputs.pull-request-operation }}
+          PR_URL: ${{ steps.cpr.outputs.pull-request-url }}
+          DECISION_DIR: ${{ runner.temp }}/nightly-decisions
+        run: |
+          status=error
+          detail="job ${JOB_STATUS} before a decision; see the job log"
+          pr_url=""
+          if [ "$PR_OPERATION" = "created" ] || [ "$PR_OPERATION" = "updated" ]; then
+            status="pr-${PR_OPERATION}"
+            detail="CPR ${PR_OPERATION}: python:${CHOSEN_TAG} passed both gates"
+            pr_url="$PR_URL"
+            if [ "$JOB_STATUS" != "success" ]; then
+              detail="${detail}; subsequent job step ended ${JOB_STATUS}"
+            fi
+          elif [ "$PR_OPERATION" = "none" ]; then
+            status=pr-unchanged
+            detail="create-pull-request reported no change; migration branch is unchanged"
+            if [ "$JOB_STATUS" != "success" ]; then
+              status=error
+              detail="${detail}; subsequent job step ended ${JOB_STATUS}"
+            fi
+            if [ -n "$PR_URL" ]; then
+              detail="${detail}; ${PR_URL}"
+            fi
+          elif [ "$JOB_STATUS" = "success" ]; then
+            if [ "$UP_TO_DATE" = "true" ]; then
+              status=up-to-date
+              detail="pinned Python minor is the newest upstream"
+            elif [ -n "$CHOSEN" ]; then
+              status=unknown
+              detail="python:${CHOSEN_TAG} passed but CPR operation is unavailable; see the job log"
+            elif [ "$UP_TO_DATE" = "false" ]; then
+              status=queued
+              detail="every candidate failed the migration gate; see the candidate table"
+            else
+              detail="upstream discovery failed; see the job log"
+            fi
+          fi
+          python3 .github/scripts/nightly_decision.py record \
+            --component python-minor --status "$status" --detail "$detail" \
+            --pr-url "$pr_url" --output "$DECISION_DIR/python-minor.json"
+
+      - name: Upload nightly decision (python-minor)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-decision-python-minor
+          path: ${{ runner.temp }}/nightly-decisions/python-minor.json
+          if-no-files-found: warn
+
+  # Aggregate the per-job records into one summary. Records are advisory:
+  # upload failures never undo a dependency decision, and missing artifacts
+  # become explicit unknown/error rows instead of disappearing silently.
+  decision-report:
+    needs: [versions, bump-base, intermediate-deps, dependency-probes, probe, python-minor]
+    if: always() && needs.versions.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Test nightly decision reporting
+        run: python3 -m unittest tests/ci/test_nightly_decision.py -v
+
+      - name: Download nightly decisions
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: nightly-decision-*
+          path: ${{ runner.temp }}/nightly-decisions
+          merge-multiple: true
+
+      - name: Write unified nightly decision report
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          CHECKS: ${{ needs.versions.outputs.checks }}
+          PROBE_MATRIX: ${{ needs.dependency-probes.outputs.matrix }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          probe_matrix="$PROBE_MATRIX"
+          if [ -z "$probe_matrix" ]; then
+            probe_matrix='[]'
+          fi
+          python3 .github/scripts/nightly_decision.py aggregate \
+            --decisions-dir "${{ runner.temp }}/nightly-decisions" \
+            --needs-json "$NEEDS_JSON" --checks "$CHECKS" --probe-matrix "$probe_matrix" \
+            --output "$GITHUB_STEP_SUMMARY" --repository "${{ github.repository }}" \
+            --run-id "${{ github.run_id }}" --token "$GH_TOKEN"
