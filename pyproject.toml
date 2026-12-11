@@ -53,7 +53,7 @@ data = [
     "sqlalchemy==2.1.10",
     "psycopg[binary,pool]==3.3.10",
     "narwhals==2.31.0",
-    "ccxt==4.5.96",
+    "ccxt==4.5.97",
     "openpyxl==3.1.5",
     "python-calamine==0.10.0",
 ]
