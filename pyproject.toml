@@ -38,7 +38,7 @@ ml = [
     "scikit-learn==1.10.0",
     "statsmodels==0.15.0",
     "tsfresh[dask]==0.21.2",
-    "mlflow==3.18.0",
+    "mlflow==3.18.1",
     "torch==2.15.0+cpu",
 ]
 
