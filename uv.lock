@@ -1248,7 +1248,7 @@ ml = [
     { name = "lightgbm", specifier = "==4.7.0" },
     { name = "mlflow", specifier = "==3.18.0" },
     { name = "optuna", specifier = "==5.1.0" },
-    { name = "prophet", specifier = "==1.5.0" },
+    { name = "prophet", specifier = "==1.6.0" },
     { name = "scikit-learn", specifier = "==1.10.0" },
     { name = "shap", specifier = "==0.54.1" },
     { name = "statsmodels", specifier = "==0.15.0" },
@@ -2360,7 +2360,7 @@ wheels = [
 
 [[package]]
 name = "prophet"
-version = "1.5.0"
+version = "1.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cmdstanpy" },
@@ -2370,10 +2370,10 @@ dependencies = [
     { name = "pandas" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/5b/8f9e2387cefc8fab4071f9ece67d89793f3c13566d6349dd43e9d8a5a3e3/prophet-1.5.0.tar.gz", hash = "sha256:d9a2eb52dffc8381be2c4b84821abc8c2a3deaaeeea21776396b09d154341c63", size = 76054, upload-time = "2026-10-05T06:25:35.639Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e7/70/a790b86bd45006e245885f7cde620660d114ea3bef4086e9343a95288afe/prophet-1.6.0.tar.gz", hash = "sha256:a630cd54bbd06d017ef9bb7d7f66069ff33dbb1b255a91c3f43d717cc473fb1b", size = 85094, upload-time = "2026-12-10T18:17:31.3Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6c/9f/6edcd70f28604a2f3bf96fdd8f46f9800e3feb832d35336d43ce5a72ff54/prophet-1.5.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:beb7986c32be0868b1750becc3f0e0ec175d626066b1f31581dfaa8e6b0d5b9b", size = 11888760, upload-time = "2026-10-05T06:25:29.302Z" },
-    { url = "https://files.pythonhosted.org/packages/ff/75/8030ac1c518e8c49c75fcb8bbd162b53e780842436c791312a50b2e28466/prophet-1.5.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:391029e357b1584440cebca73415c5767af3a98db9ab1d32b3f07ef3a1a29487", size = 11890727, upload-time = "2026-10-05T06:25:31.377Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/a2/d2f45ae5067aba20c1992be5ec7c67be935405eed2cbc291f8e95d002339/prophet-1.6.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:80817254adce3e2cac3e2a5f3674a7b9bc4cecafea83764f222ecfc698c12edf", size = 11898343, upload-time = "2026-12-10T18:17:24.369Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/85/0f07868b9f3594e3fbb81599bd085e9b4e7631c25cedacf9219b8691e5e5/prophet-1.6.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:88177936ac06591add4f7db7ee5d73ffabb34a4d77ed522387a9bff1ac7876a2", size = 11898789, upload-time = "2026-12-10T18:17:27.241Z" },
 ]
 
 [[package]]
