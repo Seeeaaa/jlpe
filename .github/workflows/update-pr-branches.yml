@@ -13,6 +13,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/update-pr-branches.yml"
+      - ".github/scripts/update_pr_branches.py"
+      - "tests/ci/test_update_pr_branches.py"
   workflow_dispatch:
   # The completion of check-upstream is a guaranteed CPR-branch safe-merge
   # window. Push-triggered runs of this workflow and the owner are serialized
@@ -30,10 +32,10 @@ permissions:
   pull-requests: read
   # actions: read is required by the CPR-branch safe-merge below: it queries
   # in-flight runs of check-upstream.yml to detect the owner's race window.
-  # Without it the query throws, and the failure mode is NOT benign: a thrown
-  # error would leave the ownerRunning flag falsy and the script would merge
-  # into CPR branches WHILE the owner is running - exactly the race #274
-  # closed. If this permission is ever removed, remove the safe-merge too.
+  # Without it the Python client raises ApiError and the run fails before any
+  # merge. This fail-closed behavior prevents an unchecked ownerRunning flag
+  # from opening the #274 race window. If this permission is ever removed,
+  # remove the safe-merge too.
   actions: read
 
 jobs:
@@ -47,11 +49,10 @@ jobs:
       # in-flight runs of check-upstream.yml. NOTE: this job-level block
       # REPLACES the workflow-level permissions block entirely, so the grant
       # must live HERE - a workflow-level-only grant is dead weight the job
-      # scope silently drops (the safe-merge kept working via the PAT's own
-      # permissions, but the GITHUB_TOKEN fallback path would lose the
-      # query, throw, and degrade the running-owner flag to falsy - the
-      # exact race #274 closed). If this permission is ever removed, remove
-      # the safe-merge too.
+      # scope silently drops (the GITHUB_TOKEN fallback path would lose the
+      # owner query and the Python client would fail closed before merging,
+      # rather than opening the #274 race window). If this permission is ever
+      # removed, remove the safe-merge too.
       actions: read
     steps:
       - name: Bot PAT available
@@ -64,160 +65,11 @@ jobs:
             echo "::warning::PAT_FOR_BOTS not provided for this event type -- merge will fail"
           fi
 
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
       - name: Update open PR branches to latest main
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        with:
-          github-token: ${{ github.event_name == 'pull_request' && secrets.GITHUB_TOKEN || secrets.PAT_FOR_BOTS || secrets.GITHUB_TOKEN }}
-          script: |
-            const isTestRun = context.eventName === "pull_request";
-            if (!isTestRun && "${{ steps.pat.outputs.available }}" !== "true") {
-              throw new Error("PAT_FOR_BOTS is required for non-test branch updates");
-            }
-            // pulls.list returns only the first page (30 PRs by default), so
-            // more than 30 open PRs targeting main would silently skip the
-            // rest. github.paginate walks every page and returns the merged
-            // array directly (no .data wrapper).
-            const prs = await github.paginate(github.rest.pulls.list, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: "open",
-              base: "main",
-            });
-            // Branches owned by create-pull-request (intermediate-deps,
-            // bump-base, enable-dep probes, python-minor crossings, and
-            // the wake-dependabot stall watchdog) are
-            // rebuilt from a fresh origin/main on every run of their parent
-            // workflow: create-pull-request resets the branch to current
-            // main and force-pushes the regenerated content, so merging main
-            // into them adds nothing and only opens a race window. Both
-            // workflows trigger on the same push to main - while the parent
-            // job holds a fetched ref of the branch (preparing its
-            // force-with-lease push), this merge moves the remote ref and
-            // the push dies with "cannot lock ref ... is at X but expected
-            // Y" (seen 2026-10-06: intermediate-deps vs this workflow on
-            // upgrade-intermediate-deps, both fired by the #265 merge).
-            // Skip them; dependabot branches keep receiving the merge.
-            const CPR_BRANCH_RE =
-              /^(upgrade-intermediate-deps|bump-(python|uv)-version|enable-dep-[^/]+|migrate-python-[^/]+|wake-dependabot)$/;
-            // The skip above is what keeps the force-with-lease race closed
-            // (#274), but it left a gap: a CPR-owned branch goes stale (1+
-            // commits behind main) whenever main moves after the branch was
-            // last rebuilt - most often by the stamp-date commit that lands
-            // a minute after every merge (VERSION-only, does not re-trigger
-            // check-upstream because VERSION is not in its push paths). With
-            // strict branch protection the PR then shows "out-of-date" and
-            // blocks the merge until the nightly run rebuilds the branch.
-            // Closing the gap without reopening the race: merge main into a
-            // CPR branch ONLY while its owning workflow is not running. The
-            // race needs the merge to land in the window between the
-            // owner's fetch and its force-with-lease push; while no run of
-            // the owner workflow is queued or in progress, no such window
-            // can exist and the merge is safe - it can never collide with
-            // anything. When the owner later runs, it resets the branch to
-            // current main anyway (the merge commit is simply discarded).
-            async function ownerIsRunning() {
-              // In-flight runs of an owner workflow = queued + in_progress.
-              // Completed runs do not matter: a finished job has either
-              // pushed already (branch is current) or failed/skipped (the
-              // merge below is exactly the healing it needs). TWO owner
-              // workflows exist now: check-upstream.yml owns the nightly
-              // CPR families and wake-dependabot.yml owns the watchdog's
-              // wake PR. A run of EITHER closes the race window for all
-              // CPR branches: skipping a healing merge while the other
-              // owner runs only delays it by minutes (the next main push
-              // or owner completion re-fires this workflow), while a
-              // merge landing inside any owner's fetch/push window can
-              // kill its force-with-lease push (the #274 race).
-              const OWNER_WORKFLOWS = ["check-upstream.yml", "wake-dependabot.yml"];
-              for (const status of ["queued", "in_progress"]) {
-                for (const workflow_id of OWNER_WORKFLOWS) {
-                  const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    workflow_id: workflow_id,
-                    status: status,
-                    per_page: 100,
-                  });
-                  if (runs.length > 0) {
-                    console.log(`owner workflow ${workflow_id} has ${runs.length} run(s) with status ${status}`);
-                    return true;
-                  }
-                }
-              }
-              return false;
-            }
-            const counts = {updated: 0, current: 0, conflict: 0, skipped: 0, error: 0};
-            const errors = [];
-            async function mergeMainInto(pr) {
-              try {
-                const response = await github.rest.repos.merge({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  base: pr.head.ref,
-                  head: "main",
-                  // The magic string keeps Dependabot able to rebase/force-push this
-                  // branch itself later -- without it, this merge commit would count
-                  // as a foreign edit and Dependabot would give up on the PR.
-                  commit_message: "chore: merge main into PR branch [dependabot skip]",
-                });
-                if (response.status === 204) {
-                  counts.current += 1;
-                  console.log(`PR #${pr.number}: branch '${pr.head.ref}' is already current with main`);
-                } else {
-                  counts.updated += 1;
-                  console.log(`Updated PR #${pr.number}: branch '${pr.head.ref}' now current with main`);
-                }
-              } catch (e) {
-                if (e.status === 409) {
-                  counts.conflict += 1;
-                  console.log(`Skipped PR #${pr.number}: merge conflict`);
-                  return;
-                }
-                counts.error += 1;
-                errors.push(`PR #${pr.number} (${pr.head.ref}): HTTP ${e.status || "unknown"}: ${e.message}`);
-                console.error(`::error::Failed to update PR #${pr.number}: ${e.message}`);
-              }
-            }
-            const ownerRunning = isTestRun ? false : await ownerIsRunning();
-            for (const pr of prs) {
-              if (CPR_BRANCH_RE.test(pr.head.ref)) {
-                if (ownerRunning) {
-                  counts.skipped += 1;
-                  console.log(`Skipped PR #${pr.number}: CPR branch '${pr.head.ref}', owner workflow currently running (race window open)`);
-                  continue;
-                }
-                if (isTestRun) {
-                  console.log(`[test run] would update CPR PR #${pr.number} (owner idle: safe to merge main into '${pr.head.ref}')`);
-                  continue;
-                }
-                // Safe window: owner idle. Merge main into the CPR branch to
-                // clear out-of-date. create-pull-request discards this
-                // merge on its next run (reset to main + force-push), so the
-                // merge carries zero content risk; it only makes the PR
-                // mergeable now instead of at the next nightly run.
-                await mergeMainInto(pr);
-                continue;
-              }
-              if (isTestRun) {
-                console.log(`[test run] would update PR #${pr.number}`);
-                continue;
-              }
-              await mergeMainInto(pr);
-            }
-            if (!isTestRun) {
-              const summary = [
-                "| result | count |",
-                "| - | - |",
-                `| updated | ${counts.updated} |`,
-                `| current | ${counts.current} |`,
-                `| conflict | ${counts.conflict} |`,
-                `| skipped | ${counts.skipped} |`,
-                `| error | ${counts.error} |`,
-                "",
-              ].join("\n");
-              await core.summary.addRaw(summary).write();
-              console.log(`Branch update summary: updated=${counts.updated}, current=${counts.current}, conflict=${counts.conflict}, skipped=${counts.skipped}, error=${counts.error}`);
-            }
-            if (errors.length > 0) {
-              throw new Error(`Branch updates failed for ${errors.length} PR(s): ${errors.join(" | ")}`);
-            }
+        env:
+          GH_TOKEN: ${{ github.event_name == 'pull_request' && secrets.GITHUB_TOKEN || secrets.PAT_FOR_BOTS || secrets.GITHUB_TOKEN }}
+          PAT_AVAILABLE: ${{ steps.pat.outputs.available }}
+        run: python3 .github/scripts/update_pr_branches.py
