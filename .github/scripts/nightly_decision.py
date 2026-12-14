@@ -55,7 +55,25 @@ def _duration_text(delta: timedelta) -> str:
     return f"{minutes}m"
 
 
-def _timing_lines(run: dict, previous_scheduled: dict | None) -> list[str]:
+def _nominal_slot(created: datetime, cron: str) -> datetime | None:
+    parts = cron.split()
+    if len(parts) != 5 or parts[2:] != ["*", "*", "*"]:
+        return None
+    minute_text, hour_text = parts[:2]
+    if not minute_text.isdigit() or not (hour_text == "*" or hour_text.isdigit()):
+        return None
+    if hour_text == "*":
+        nominal = created.replace(minute=int(minute_text), second=0, microsecond=0)
+        if created < nominal:
+            nominal -= timedelta(hours=1)
+    else:
+        nominal = created.replace(hour=int(hour_text), minute=int(minute_text), second=0, microsecond=0)
+        if created < nominal:
+            nominal -= timedelta(days=1)
+    return nominal
+
+
+def _timing_lines(run: dict, previous_scheduled: dict | None, schedule_cron: str = "") -> list[str]:
     created = _timestamp(run["created_at"])
     lines = [
         f"Run: [{run['id']}]({run['html_url']})",
@@ -65,20 +83,32 @@ def _timing_lines(run: dict, previous_scheduled: dict | None) -> list[str]:
     if run.get("run_started_at"):
         lines.append(f"Started: {_time_text(_timestamp(run['run_started_at']))}")
     if run["event"] == "schedule":
-        nominal = created.replace(hour=20, minute=0, second=0, microsecond=0)
-        if created < nominal:
-            nominal -= timedelta(days=1)
-        lines.extend(
-            [
-                f"Nominal nightly slot (inferred): {_time_text(nominal)}",
-                f"Schedule delay from nearest nominal slot: {_duration_text(created - nominal)}",
-                "The API does not identify the intended cron occurrence.",
-            ]
-        )
+        if schedule_cron:
+            nominal = _nominal_slot(created, schedule_cron)
+            if nominal is None:
+                lines.append(f"Schedule delay unavailable for cron: {schedule_cron}")
+            else:
+                lines.extend(
+                    [
+                        f"Nominal scheduled slot ({schedule_cron}): {_time_text(nominal)}",
+                        f"Schedule delay from nominal cron slot: {_duration_text(created - nominal)}",
+                    ]
+                )
+        else:
+            nominal = created.replace(hour=20, minute=0, second=0, microsecond=0)
+            if created < nominal:
+                nominal -= timedelta(days=1)
+            lines.extend(
+                [
+                    f"Nominal nightly slot (inferred): {_time_text(nominal)}",
+                    f"Schedule delay from nearest nominal slot: {_duration_text(created - nominal)}",
+                    "The API does not identify the intended cron occurrence.",
+                ]
+            )
         if previous_scheduled:
             previous_created = _timestamp(previous_scheduled["created_at"])
             lines.append(
-                f"Previous scheduled run: [{previous_scheduled['id']}]({previous_scheduled['html_url']}), "
+                f"Previous dependency run: [{previous_scheduled['id']}]({previous_scheduled['html_url']}), "
                 f"created {_time_text(previous_created)}, "
                 f"{_duration_text(created - previous_created)} before this run"
             )
@@ -93,6 +123,7 @@ def build_report(
     probe_matrix: list,
     run: dict | None = None,
     previous_scheduled: dict | None = None,
+    schedule_cron: str = "",
 ) -> str:
     """Render the collected records as one GitHub step-summary document."""
     selected = {item.strip() for item in checks.split(",") if item.strip()}
@@ -139,7 +170,7 @@ def build_report(
 
     lines = ["# Nightly decision report", ""]
     if run:
-        lines.extend(_timing_lines(run, previous_scheduled))
+        lines.extend(_timing_lines(run, previous_scheduled, schedule_cron))
         lines.append("")
     lines.extend([
         "| component | result | detail |",
@@ -187,19 +218,19 @@ def fetch_run_context(*, repository: str, run_id: str, token: str, fetcher=None)
         created_query = urlencode({"created": "<" + run["created_at"]})
         payload = fetcher(
             f"{base}/actions/workflows/check-upstream.yml/runs?event=schedule&status=completed"
-            f"&per_page=10&{created_query}",
+            f"&per_page=30&{created_query}",
             token,
         )
         current_created = _timestamp(run["created_at"])
-        previous = next(
-            (
-                candidate
-                for candidate in payload["workflow_runs"]
-                if candidate["id"] != run["id"]
-                and _timestamp(candidate["created_at"]) < current_created
-            ),
-            None,
-        )
+        for candidate in payload["workflow_runs"]:
+            if candidate["id"] == run["id"] or _timestamp(candidate["created_at"]) >= current_created:
+                continue
+            jobs = fetcher(f"{base}/actions/runs/{candidate['id']}/jobs?per_page=100", token)
+            versions = next((job for job in jobs.get("jobs", []) if job.get("name") == "versions"), None)
+            if versions is None or versions.get("conclusion") == "skipped":
+                continue
+            previous = candidate
+            break
     return run, previous
 
 
@@ -223,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     aggregate_parser.add_argument("--repository", default="")
     aggregate_parser.add_argument("--run-id", default="")
     aggregate_parser.add_argument("--token", default="")
+    aggregate_parser.add_argument("--schedule-cron", default="")
     args = parser.parse_args(argv)
 
     if args.command == "record":
@@ -253,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
         probe_matrix=json.loads(args.probe_matrix),
         run=run,
         previous_scheduled=previous_scheduled,
+        schedule_cron=args.schedule_cron,
     )
     with args.output.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(report)
