@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".github" / "scripts"))
 
-import nightly_decision
+import nightly_decision  # noqa: E402 - loaded from .github/scripts, not an installed package
 
 
 class NightlyDecisionTests(unittest.TestCase):
@@ -97,9 +97,29 @@ class NightlyDecisionTests(unittest.TestCase):
         self.assertIn("Schedule delay from nearest nominal slot: 10h 34m", report)
         self.assertIn("The API does not identify the intended cron occurrence.", report)
         self.assertIn(
-            "Previous scheduled run: [47729558169](https://github.com/Seeeaaa/jlpe/actions/runs/47729558169), created 2026-12-07 01:31:16 UTC, 1d 5h 2m before this run",
+            "Previous dependency run: [47729558169](https://github.com/Seeeaaa/jlpe/actions/runs/47729558169), created 2026-12-07 01:31:16 UTC, 1d 5h 2m before this run",
             report,
         )
+
+    def test_hourly_schedule_uses_the_actual_cron_slot(self):
+        report = nightly_decision.build_report(
+            records={},
+            needs={},
+            checks="",
+            probe_matrix=[],
+            run={
+                "id": 48003308022,
+                "event": "schedule",
+                "created_at": "2026-12-08T22:23:30Z",
+                "html_url": "https://example.test/hourly",
+            },
+            schedule_cron="23 * * * *",
+        )
+
+        self.assertIn("Nominal scheduled slot (23 * * * *): 2026-12-08 22:23:00 UTC", report)
+        self.assertIn("Schedule delay from nominal cron slot: 0m", report)
+        self.assertNotIn("Nominal nightly slot", report)
+        self.assertNotIn("The API does not identify", report)
 
     def test_empty_probe_queue_is_an_explicit_up_to_date_row(self):
         report = nightly_decision.build_report(
@@ -158,6 +178,8 @@ class NightlyDecisionTests(unittest.TestCase):
             calls.append((url, token))
             if url.endswith("/actions/runs/48003308021"):
                 return current
+            if "/jobs" in url:
+                return {"jobs": [{"name": "versions", "conclusion": "success"}]}
             return {"workflow_runs": [current, newer_rerun, previous]}
 
         run, previous_run = nightly_decision.fetch_run_context(
@@ -172,6 +194,41 @@ class NightlyDecisionTests(unittest.TestCase):
         self.assertEqual(calls[0][1], "dummy")
         self.assertIn("event=schedule", calls[1][0])
         self.assertIn("status=completed", calls[1][0])
+
+    def test_run_context_skips_gate_only_runs_for_previous_dependency(self):
+        current = {
+            "id": 3,
+            "event": "schedule",
+            "created_at": "2026-12-08T12:23:00Z",
+            "html_url": "https://example.test/current",
+        }
+        gate_only = {
+            "id": 2,
+            "created_at": "2026-12-08T11:23:00Z",
+            "conclusion": "success",
+            "html_url": "https://example.test/gate-only",
+        }
+        previous = {
+            "id": 1,
+            "created_at": "2026-12-07T20:00:00Z",
+            "conclusion": "success",
+            "html_url": "https://example.test/previous",
+        }
+
+        def fake_fetch(url, token):
+            if url.endswith("/actions/runs/3"):
+                return current
+            if "/actions/runs/2/jobs" in url:
+                return {"jobs": [{"name": "versions", "conclusion": "skipped"}]}
+            if "/actions/runs/1/jobs" in url:
+                return {"jobs": [{"name": "versions", "conclusion": "success"}]}
+            return {"workflow_runs": [current, gate_only, previous]}
+
+        _, previous_run = nightly_decision.fetch_run_context(
+            repository="Seeeaaa/jlpe", run_id="3", token="dummy", fetcher=fake_fetch
+        )
+
+        self.assertEqual(previous_run, previous)
 
     def test_run_context_created_upper_bound_finds_previous_beyond_newer_page(self):
         current = {
@@ -199,6 +256,8 @@ class NightlyDecisionTests(unittest.TestCase):
             requested_urls.append(url)
             if url.endswith("/actions/runs/48003308021"):
                 return current
+            if "/jobs" in url:
+                return {"jobs": [{"name": "versions", "conclusion": "success"}]}
             parameters = parse_qs(urlsplit(url).query)
             candidates = (
                 [previous]
