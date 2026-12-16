@@ -164,6 +164,8 @@ class NightlyDecisionTests(unittest.TestCase):
         }
         previous = {
             "id": 47729558169,
+            "event": "schedule",
+            "head_branch": "main",
             "created_at": "2026-12-07T01:31:16Z",
             "html_url": "https://example.test/previous",
         }
@@ -192,7 +194,7 @@ class NightlyDecisionTests(unittest.TestCase):
         self.assertEqual(run, current)
         self.assertEqual(previous_run, previous)
         self.assertEqual(calls[0][1], "dummy")
-        self.assertIn("event=schedule", calls[1][0])
+        self.assertNotIn("event=schedule", calls[1][0])
         self.assertIn("status=completed", calls[1][0])
 
     def test_run_context_skips_gate_only_runs_for_previous_dependency(self):
@@ -204,12 +206,16 @@ class NightlyDecisionTests(unittest.TestCase):
         }
         gate_only = {
             "id": 2,
+            "event": "workflow_run",
+            "head_branch": "main",
             "created_at": "2026-12-08T11:23:00Z",
             "conclusion": "success",
             "html_url": "https://example.test/gate-only",
         }
         previous = {
             "id": 1,
+            "event": "workflow_run",
+            "head_branch": "main",
             "created_at": "2026-12-07T20:00:00Z",
             "conclusion": "success",
             "html_url": "https://example.test/previous",
@@ -230,6 +236,67 @@ class NightlyDecisionTests(unittest.TestCase):
 
         self.assertEqual(previous_run, previous)
 
+    def test_run_context_paginates_and_ignores_manual_and_non_main_runs(self):
+        current = {
+            "id": 5000,
+            "event": "schedule",
+            "head_branch": "main",
+            "created_at": "2026-12-08T12:00:00Z",
+            "html_url": "https://example.test/current",
+        }
+        previous = {
+            "id": 1,
+            "event": "workflow_run",
+            "head_branch": "main",
+            "created_at": "2026-12-08T08:00:00Z",
+            "conclusion": "success",
+            "html_url": "https://example.test/previous",
+        }
+        gate_only = [
+            {
+                "id": 1000 + index,
+                "event": "workflow_run",
+                "head_branch": "main",
+                "created_at": "2026-12-08T09:00:00Z",
+                "conclusion": "success",
+                "html_url": f"https://example.test/gate-{index}",
+            }
+            for index in range(30)
+        ]
+        excluded = [
+            {
+                "id": 3,
+                "event": "workflow_dispatch",
+                "head_branch": "main",
+                "created_at": "2026-12-08T11:00:00Z",
+            },
+            {
+                "id": 2,
+                "event": "push",
+                "head_branch": "feature",
+                "created_at": "2026-12-08T10:00:00Z",
+            },
+        ]
+        calls = []
+
+        def fake_fetch(url, token):
+            calls.append(url)
+            if url.endswith("/actions/runs/5000"):
+                return current
+            if "/jobs" in url:
+                conclusion = "success" if "/actions/runs/1/jobs" in url else "skipped"
+                return {"jobs": [{"name": "versions", "conclusion": conclusion}]}
+            if "page=2" in url:
+                return {"workflow_runs": [previous]}
+            return {"workflow_runs": [current, *excluded, *gate_only]}
+
+        _, previous_run = nightly_decision.fetch_run_context(
+            repository="Seeeaaa/jlpe", run_id="5000", token="dummy", fetcher=fake_fetch
+        )
+
+        self.assertEqual(previous_run, previous)
+        self.assertTrue(any("page=2" in url for url in calls))
+
     def test_run_context_created_upper_bound_finds_previous_beyond_newer_page(self):
         current = {
             "id": 48003308021,
@@ -239,6 +306,8 @@ class NightlyDecisionTests(unittest.TestCase):
         }
         previous = {
             "id": 47729558169,
+            "event": "schedule",
+            "head_branch": "main",
             "created_at": "2026-12-07T01:31:16Z",
             "html_url": "https://example.test/previous",
         }
