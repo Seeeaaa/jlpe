@@ -33,6 +33,7 @@ concurrency:
 on:
   schedule:
     - cron: "0 20 * * *" # every day, 20:00 UTC (single slot replaces 20/21/22)
+    - cron: "23 * * * *" # hourly freshness gate; heavy jobs run only when due
   push:
     branches: [main]
     paths:
@@ -69,7 +70,40 @@ jobs:
   # string "null", which broke selection in the first revision - every
   # non-bump job skipped on a full run, and bump-base ran when only probes
   # was selected. The normalize step guarantees a real csv string.
+  # Scheduled runs are cheap freshness checks by default. The hourly trigger
+  # runs the full dependency pipeline only when the last run that actually
+  # executed versions is at least 26 hours old, failed, or cannot be verified.
+  # Successful gate-only runs (versions skipped) do not reset that window.
+  # Push and manual dispatch events bypass the freshness lookup and always run.
+  schedule-gate:
+    if: github.event_name != 'push' || github.event.head_commit.author.username != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # Read prior scheduled runs and their versions job results.
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+      reason: ${{ steps.due.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Check scheduled dependency freshness
+        id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/nightly_due_check.py \
+            --event "${{ github.event_name }}" \
+            --repository "${{ github.repository }}" \
+            --workflow "check-upstream.yml" \
+            --run-id "${{ github.run_id }}" \
+            --threshold-hours 26 \
+            --output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
   versions:
+    needs: schedule-gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # The stamp-date job in build.yml pushes a "[skip build]" commit that
@@ -80,7 +114,7 @@ jobs:
     # touching tracked files that match the filter, the bot's own push is
     # still skipped here, mirroring the "[skip build]" logic in build.yml;
     # the scheduled and manual runs are unaffected.
-    if: github.event_name != 'push' || github.event.head_commit.author.username != 'github-actions[bot]'
+    if: needs.schedule-gate.outputs.due == 'true' && (github.event_name != 'push' || github.event.head_commit.author.username != 'github-actions[bot]')
     outputs:
       checks: ${{ steps.norm.outputs.checks }}
       components: ${{ steps.norm.outputs.components }}
@@ -1399,6 +1433,7 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           CHECKS: ${{ needs.versions.outputs.checks }}
           PROBE_MATRIX: ${{ needs.dependency-probes.outputs.matrix }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
           GH_TOKEN: ${{ github.token }}
         run: |
           probe_matrix="$PROBE_MATRIX"
@@ -1409,4 +1444,4 @@ jobs:
             --decisions-dir "${{ runner.temp }}/nightly-decisions" \
             --needs-json "$NEEDS_JSON" --checks "$CHECKS" --probe-matrix "$probe_matrix" \
             --output "$GITHUB_STEP_SUMMARY" --repository "${{ github.repository }}" \
-            --run-id "${{ github.run_id }}" --token "$GH_TOKEN"
+            --run-id "${{ github.run_id }}" --token "$GH_TOKEN" --schedule-cron "$SCHEDULE_CRON"
