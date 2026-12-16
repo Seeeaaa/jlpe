@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run scheduled dependency work only when the last real execution is stale."""
+"""Run scheduled or event-driven dependency work only when it is stale."""
 
 from __future__ import annotations
 
@@ -13,6 +13,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_THRESHOLD_HOURS = 26
+GATED_EVENTS = {"schedule", "workflow_run"}
+DEPENDENCY_EVENTS = {"push", "schedule", "workflow_run"}
+PAGE_SIZE = 30
+
+
+def is_dependency_candidate(run: dict) -> bool:
+    if not isinstance(run, dict):
+        raise ValueError("workflow run entry must be an object")
+    if run.get("event") not in DEPENDENCY_EVENTS or run.get("head_branch") != "main":
+        return False
+    return not (run.get("conclusion") == "success" and run.get("versions_conclusion") == "skipped")
+
+
+def list_field(payload: object, key: str, context: str) -> list:
+    if not isinstance(payload, dict) or not isinstance(payload.get(key), list):
+        raise ValueError(f"{context} must be an object containing a {key} array")
+    return payload[key]
 
 
 def parse_timestamp(value: str) -> datetime:
@@ -32,16 +49,16 @@ def determine_due(
     now: datetime,
     threshold_hours: int,
 ) -> tuple[bool, str]:
-    if event != "schedule":
-        return True, f"event is {event}; scheduled freshness gating does not apply"
+    if event not in GATED_EVENTS:
+        return True, f"event is {event}; freshness gating does not apply"
 
     candidates = []
     for run in runs:
+        if not isinstance(run, dict):
+            raise ValueError("workflow run entry must be an object")
         if str(run.get("id")) == str(current_run_id):
             continue
-        # A successful hourly gate that skipped versions proves only that this
-        # gate ran. It must not move the last real dependency execution forward.
-        if run.get("conclusion") == "success" and run.get("versions_conclusion") == "skipped":
+        if not is_dependency_candidate(run):
             continue
         candidates.append((parse_timestamp(run["created_at"]), run))
 
@@ -90,39 +107,70 @@ class GitHubClient:
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
 
-    def recent_scheduled_runs(self, *, repository: str, workflow: str, current_run_id: str) -> list[dict]:
+    def recent_runs(
+        self,
+        *,
+        repository: str,
+        workflow: str,
+        current_run_id: str,
+        now: datetime,
+        threshold_hours: int,
+    ) -> list[dict]:
         repository_path = urllib.parse.quote(repository, safe="/")
         workflow_path = urllib.parse.quote(workflow, safe="")
-        payload = self._get(
-            f"/repos/{repository_path}/actions/workflows/{workflow_path}/runs"
-            "?event=schedule&status=completed&per_page=30"
-        )
+        cutoff = now.timestamp() - threshold_hours * 3600
         enriched = []
-        for run in payload.get("workflow_runs", []):
-            run_id = str(run.get("id"))
-            if run_id == str(current_run_id):
-                continue
-            jobs = self._get(
-                f"/repos/{repository_path}/actions/runs/{run_id}/jobs?per_page=100"
-            ).get("jobs", [])
-            versions = next((job for job in jobs if job.get("name") == "versions"), None)
-            enriched.append(
-                {
+        for page in range(1, 101):
+            payload = self._get(
+                f"/repos/{repository_path}/actions/workflows/{workflow_path}/runs"
+                f"?status=completed&per_page={PAGE_SIZE}&page={page}"
+            )
+            runs = list_field(payload, "workflow_runs", "workflow history")
+            if not runs:
+                break
+            for run in runs:
+                if not isinstance(run, dict):
+                    raise ValueError("workflow run entry must be an object")
+                run_id = str(run.get("id"))
+                if run_id == str(current_run_id):
+                    continue
+                created_at = parse_timestamp(run.get("created_at"))
+                if created_at.timestamp() < cutoff:
+                    return enriched
+                if run.get("event") not in DEPENDENCY_EVENTS or run.get("head_branch") != "main":
+                    continue
+                jobs_payload = self._get(
+                    f"/repos/{repository_path}/actions/runs/{run_id}/jobs?per_page=100"
+                )
+                jobs = list_field(jobs_payload, "jobs", f"jobs for run {run_id}")
+                for job in jobs:
+                    if not isinstance(job, dict):
+                        raise ValueError(f"job entry for run {run_id} must be an object")
+                versions = next((job for job in jobs if job.get("name") == "versions"), None)
+                enriched_run = {
                     "id": run.get("id"),
+                    "event": run.get("event"),
+                    "head_branch": run.get("head_branch"),
                     "created_at": run.get("created_at"),
                     "conclusion": run.get("conclusion"),
                     "versions_conclusion": versions.get("conclusion") if versions else "missing",
                 }
-            )
+                enriched.append(enriched_run)
+                if is_dependency_candidate(enriched_run):
+                    return enriched
+            if len(runs) < PAGE_SIZE:
+                break
         return enriched
 
 
-def fetch_runs(args: argparse.Namespace) -> list[dict]:
+def fetch_runs(args: argparse.Namespace, now: datetime) -> list[dict]:
     client = GitHubClient(token=os.environ.get("GH_TOKEN", ""), api_url=args.api_url)
-    return client.recent_scheduled_runs(
+    return client.recent_runs(
         repository=args.repository,
         workflow=args.workflow,
         current_run_id=args.run_id,
+        now=now,
+        threshold_hours=args.threshold_hours,
     )
 
 
@@ -132,7 +180,7 @@ def write_result(*, output: Path, summary: Path, due: bool, reason: str, thresho
         handle.write(f"due={'true' if due else 'false'}\n")
         handle.write(f"reason={one_line_reason}\n")
     with summary.open("a", encoding="utf-8") as handle:
-        handle.write("# Scheduled dependency gate\n\n")
+        handle.write("# Dependency freshness gate\n\n")
         handle.write(f"- Decision: {'run' if due else 'skip'}\n")
         handle.write(f"- Reason: {reason}\n")
         handle.write(f"- Freshness window: {threshold_hours} hours\n")
@@ -156,7 +204,10 @@ def main(argv: list[str] | None = None, *, fetcher=None) -> int:
     args = build_parser().parse_args(argv)
     now = parse_timestamp(args.now) if args.now else datetime.now(timezone.utc)
     try:
-        runs = (fetcher or fetch_runs)(args) if args.event == "schedule" else []
+        if args.event in GATED_EVENTS:
+            runs = fetcher(args) if fetcher else fetch_runs(args, now)
+        else:
+            runs = []
         due, reason = determine_due(
             event=args.event,
             runs=runs,
@@ -166,7 +217,7 @@ def main(argv: list[str] | None = None, *, fetcher=None) -> int:
         )
     except (OSError, KeyError, TypeError, ValueError) as error:
         due = True
-        reason = f"scheduled freshness lookup failed ({error}); running scheduled checks"
+        reason = f"dependency freshness lookup failed ({error}); running dependency checks"
     write_result(
         output=args.output,
         summary=args.summary,
