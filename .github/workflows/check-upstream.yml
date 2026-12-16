@@ -34,6 +34,9 @@ on:
   schedule:
     - cron: "0 20 * * *" # every day, 20:00 UTC (single slot replaces 20/21/22)
     - cron: "23 * * * *" # hourly freshness gate; heavy jobs run only when due
+  workflow_run:
+    workflows: ["Build and smoke test (main)"]
+    types: [completed]
   push:
     branches: [main]
     paths:
@@ -70,25 +73,26 @@ jobs:
   # string "null", which broke selection in the first revision - every
   # non-bump job skipped on a full run, and bump-base ran when only probes
   # was selected. The normalize step guarantees a real csv string.
-  # Scheduled runs are cheap freshness checks by default. The hourly trigger
-  # runs the full dependency pipeline only when the last run that actually
-  # executed versions is at least 26 hours old, failed, or cannot be verified.
-  # Successful gate-only runs (versions skipped) do not reset that window.
-  # Push and manual dispatch events bypass the freshness lookup and always run.
+  # Scheduled and workflow_run events are cheap freshness checks by default.
+  # Either trigger runs the full dependency pipeline only when the last run
+  # that actually executed versions is at least 26 hours old, failed, or
+  # cannot be verified. Successful gate-only runs (versions skipped) do not
+  # reset that window. Push and manual dispatch events bypass the freshness
+  # lookup and always run.
   schedule-gate:
     if: github.event_name != 'push' || github.event.head_commit.author.username != 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read # Read prior scheduled runs and their versions job results.
+      actions: read # Read prior runs and their versions job results.
     outputs:
       due: ${{ steps.due.outputs.due }}
       reason: ${{ steps.due.outputs.reason }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Check scheduled dependency freshness
+      - name: Check dependency freshness
         id: due
         env:
           GH_TOKEN: ${{ github.token }}

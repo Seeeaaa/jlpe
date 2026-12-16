@@ -7,6 +7,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
+DEPENDENCY_EVENTS = {"push", "schedule", "workflow_run"}
+PAGE_SIZE = 30
+
+
+def _list_field(payload: object, key: str, context: str) -> list:
+    if not isinstance(payload, dict) or not isinstance(payload.get(key), list):
+        raise ValueError(f"{context} must be an object containing a {key} array")
+    return payload[key]
+
 
 def write_record(
     *, component: str, status: str, detail: str, output: Path, pr_url: str = ""
@@ -37,6 +46,8 @@ def _cell(value: object) -> str:
 
 
 def _timestamp(value: str) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError(f"timestamp must be a string, got {type(value).__name__}")
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
@@ -209,28 +220,41 @@ def _fetch_json(url: str, token: str) -> dict:
 
 
 def fetch_run_context(*, repository: str, run_id: str, token: str, fetcher=None):
-    """Read the current run and the preceding completed scheduled run."""
+    """Read the current run and the preceding real dependency execution."""
     fetcher = fetcher or _fetch_json
     base = f"https://api.github.com/repos/{repository}"
     run = fetcher(f"{base}/actions/runs/{run_id}", token)
     previous = None
     if run.get("event") == "schedule":
         created_query = urlencode({"created": "<" + run["created_at"]})
-        payload = fetcher(
-            f"{base}/actions/workflows/check-upstream.yml/runs?event=schedule&status=completed"
-            f"&per_page=30&{created_query}",
-            token,
-        )
         current_created = _timestamp(run["created_at"])
-        for candidate in payload["workflow_runs"]:
-            if candidate["id"] == run["id"] or _timestamp(candidate["created_at"]) >= current_created:
-                continue
-            jobs = fetcher(f"{base}/actions/runs/{candidate['id']}/jobs?per_page=100", token)
-            versions = next((job for job in jobs.get("jobs", []) if job.get("name") == "versions"), None)
-            if versions is None or versions.get("conclusion") == "skipped":
-                continue
-            previous = candidate
-            break
+        for page in range(1, 101):
+            payload = fetcher(
+                f"{base}/actions/workflows/check-upstream.yml/runs?status=completed"
+                f"&per_page={PAGE_SIZE}&page={page}&{created_query}",
+                token,
+            )
+            candidates = _list_field(payload, "workflow_runs", "workflow history")
+            if not candidates:
+                break
+            for candidate in candidates:
+                if not isinstance(candidate, dict):
+                    raise ValueError("workflow run entry must be an object")
+                if candidate.get("id") == run["id"] or _timestamp(candidate.get("created_at")) >= current_created:
+                    continue
+                if candidate.get("event") not in DEPENDENCY_EVENTS or candidate.get("head_branch") != "main":
+                    continue
+                jobs_payload = fetcher(f"{base}/actions/runs/{candidate['id']}/jobs?per_page=100", token)
+                jobs = _list_field(jobs_payload, "jobs", f"jobs for run {candidate['id']}")
+                for job in jobs:
+                    if not isinstance(job, dict):
+                        raise ValueError(f"job entry for run {candidate['id']} must be an object")
+                versions = next((job for job in jobs if job.get("name") == "versions"), None)
+                if versions is None or versions.get("conclusion") == "skipped":
+                    continue
+                return run, candidate
+            if len(candidates) < PAGE_SIZE:
+                break
     return run, previous
 
 
