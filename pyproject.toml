@@ -55,7 +55,7 @@ data = [
     "narwhals==2.31.0",
     "ccxt==4.5.98",
     "openpyxl==3.1.5",
-    "python-calamine==0.10.0",
+    "python-calamine==0.11.0",
 ]
 
 visualization = [
