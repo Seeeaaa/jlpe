@@ -1223,7 +1223,7 @@ ml = [
     { name = "shap", specifier = "==0.54.1" },
     { name = "statsmodels", specifier = "==0.15.0" },
     { name = "torch", specifier = "==2.15.0+cpu", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "tsfresh", extras = ["dask"], specifier = "==0.21.2" },
+    { name = "tsfresh", extras = ["dask"], specifier = "==0.22.0" },
     { name = "xgboost", specifier = "==3.5.0" },
 ]
 theme = [{ name = "catppuccin-jupyterlab", specifier = "==0.2.5" }]
@@ -3104,7 +3104,7 @@ name = "terminado"
 version = "0.19.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "ptyprocess" },
+    { name = "ptyprocess", marker = "os_name != 'nt'" },
     { name = "tornado" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/80/1f/d0c49992ee34a211110ff0e1b3fbfbea52dac0a43774bf54690375fdf102/terminado-0.19.0.tar.gz", hash = "sha256:735bfd8122589505f79e3a4f4145b980bbcc2217fe8355afb07f157507e549a4", size = 46854, upload-time = "2026-12-09T19:03:55.263Z" }
@@ -3209,7 +3209,7 @@ wheels = [
 
 [[package]]
 name = "tsfresh"
-version = "0.21.2"
+version = "0.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cloudpickle" },
@@ -3224,9 +3224,9 @@ dependencies = [
     { name = "stumpy" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e7/b3/5ae1db0f630531f1cb8a7593f2c92d960a0f9436d96c6b3f296635dd44c5/tsfresh-0.21.2.tar.gz", hash = "sha256:a960f474498da07f5ed9992f2054db1d7483e224fdf91d89c28535c3af5cb17d", size = 3308238, upload-time = "2026-05-31T18:24:58.41Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0d/8d/f0e0a0824e36bf9f98a86df501ab5fb392f2e11c84971f7dd69cad85f0c4/tsfresh-0.22.0.tar.gz", hash = "sha256:1fa98d06ea91e2fdf0004f81564b65b887bcbf1259bac0f59775dc86f85055bc", size = 3314264, upload-time = "2026-12-20T20:34:22.45Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fc/c8/e17819b30246ce3780b7b628448913ca0232adb27f09791001302fe3a9c5/tsfresh-0.21.2-py2.py3-none-any.whl", hash = "sha256:28dcef148f90f5d5d5176446ff34f360b71c31500fa2b71c4cb2a3090f236318", size = 97388, upload-time = "2026-05-31T18:24:57.044Z" },
+    { url = "https://files.pythonhosted.org/packages/94/17/222a84f3f76d01686dc35d9c69f9333c0d5c8a8a17df5e2cad560b6c7ba0/tsfresh-0.22.0-py2.py3-none-any.whl", hash = "sha256:d1648c7ba543153d36e625a9d85e56eb53e94bba7c68b97fbf959d02fb437a05", size = 98091, upload-time = "2026-12-20T20:34:20.564Z" },
 ]
 
 [package.optional-dependencies]
