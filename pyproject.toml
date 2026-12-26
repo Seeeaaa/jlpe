@@ -39,7 +39,7 @@ ml = [
     "statsmodels==0.15.0",
     "tsfresh[dask]==0.22.0",
     "mlflow==3.19.0",
-    "torch==2.15.0+cpu",
+    "torch==2.16.0",
 ]
 
 data = [
